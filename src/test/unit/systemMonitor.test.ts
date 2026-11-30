@@ -5,6 +5,7 @@ import { configValues, resetConfig } from "./vscodeStub";
 import { realModule, freshRequire, stub, withPlatform } from "./helpers";
 
 const si = realModule("systeminformation");
+const nodeOs = realModule("os");
 
 type MonitorModule = typeof import("../../systemMonitor");
 
@@ -179,6 +180,64 @@ suite("SystemMonitor metric selection", () => {
     const third = await (SystemMonitor as any).getProcesses();
     assert.strictEqual(procs.counter.calls, 1, "fresh cache is reused");
     assert.strictEqual(third, a);
+  });
+
+  test("default network interface is looked up once and reused while adapters are unchanged", async () => {
+    const SystemMonitor = loadMonitor("win32");
+    const adapters = stub(nodeOs, "networkInterfaces", () => ({ Ethernet: [{ address: "10.0.0.2" }] }));
+    const lookup = stub(si, "networkInterfaceDefault", async () => "Ethernet");
+    const requested: unknown[] = [];
+    const net = stub(si, "networkStats", async (iface: unknown) => {
+      requested.push(iface);
+      return [{ iface, rx_sec: 100, tx_sec: 50 }];
+    });
+    restores.push(adapters.restore, lookup.restore, net.restore);
+
+    for (let tick = 0; tick < 3; tick++) {
+      const stats = await (SystemMonitor as any).getNetworkStats();
+      assert.deepStrictEqual(stats, [{ iface: "Ethernet", rx_sec: 100, tx_sec: 50 }]);
+    }
+
+    assert.strictEqual(lookup.counter.calls, 1);
+    assert.deepStrictEqual(requested, ["Ethernet", "Ethernet", "Ethernet"]);
+  });
+
+  test("a change in network adapters triggers a new default interface lookup", async () => {
+    const SystemMonitor = loadMonitor("win32");
+    let current: Record<string, unknown> = { Ethernet: [{ address: "10.0.0.2" }] };
+    let defaultName = "Ethernet";
+    const adapters = stub(nodeOs, "networkInterfaces", () => current);
+    const lookup = stub(si, "networkInterfaceDefault", async () => defaultName);
+    const requested: unknown[] = [];
+    const net = stub(si, "networkStats", async (iface: unknown) => {
+      requested.push(iface);
+      return [];
+    });
+    restores.push(adapters.restore, lookup.restore, net.restore);
+
+    await (SystemMonitor as any).getNetworkStats();
+    current = { "Wi-Fi": [{ address: "192.168.1.5" }] };
+    defaultName = "Wi-Fi";
+    await (SystemMonitor as any).getNetworkStats();
+    await (SystemMonitor as any).getNetworkStats();
+
+    assert.strictEqual(lookup.counter.calls, 2);
+    assert.deepStrictEqual(requested, ["Ethernet", "Wi-Fi", "Wi-Fi"]);
+  });
+
+  test("no default network interface means no network stats query", async () => {
+    const SystemMonitor = loadMonitor("win32");
+    const adapters = stub(nodeOs, "networkInterfaces", () => ({}));
+    const lookup = stub(si, "networkInterfaceDefault", async () => "");
+    const net = stub(si, "networkStats", async () => {
+      throw new Error("should not be called");
+    });
+    restores.push(adapters.restore, lookup.restore, net.restore);
+
+    assert.deepStrictEqual(await (SystemMonitor as any).getNetworkStats(), []);
+    assert.deepStrictEqual(await (SystemMonitor as any).getNetworkStats(), []);
+    assert.strictEqual(lookup.counter.calls, 1);
+    assert.strictEqual(net.counter.calls, 0);
   });
 
   test("process cache age follows the larger of the two intervals", () => {
