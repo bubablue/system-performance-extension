@@ -38,6 +38,8 @@ export class SystemMonitor {
   private static cachedProcesses: any = null;
   private static cachedProcessesAt = 0;
   private static processesInFlight: Promise<any> | null = null;
+  private static defaultNetworkInterface: string | undefined;
+  private static networkInterfacesSignature = "";
   private readonly statusBarInstances: StatusBarItems[] = [];
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -667,6 +669,23 @@ export class SystemMonitor {
     return SystemMonitor.processesInFlight;
   }
 
+  private static async getNetworkStats(): Promise<any[]> {
+    const signature = JSON.stringify(os.networkInterfaces());
+    if (
+      SystemMonitor.defaultNetworkInterface === undefined ||
+      signature !== SystemMonitor.networkInterfacesSignature
+    ) {
+      SystemMonitor.networkInterfacesSignature = signature;
+      SystemMonitor.defaultNetworkInterface = await si.networkInterfaceDefault();
+    }
+
+    if (!SystemMonitor.defaultNetworkInterface) {
+      return [];
+    }
+
+    return si.networkStats(SystemMonitor.defaultNetworkInterface);
+  }
+
   private static async collectSystemData(needs: MetricNeeds): Promise<any> {
     try {
       const [cpu, memory, processes, networkStats, disksIO, time] =
@@ -674,7 +693,7 @@ export class SystemMonitor {
           si.currentLoad(),
           SystemMonitor.getMemory(),
           needs.processes ? SystemMonitor.getProcesses() : Promise.resolve(null),
-          needs.network ? si.networkStats() : Promise.resolve([]),
+          needs.network ? SystemMonitor.getNetworkStats() : Promise.resolve([]),
           needs.disk ? si.disksIO() : Promise.resolve(null),
           si.time(),
         ]);
